@@ -125,7 +125,7 @@ function hexToRgba(hex, a){ var h = hex.replace('#',''); return 'rgba(' + parseI
 function ggKey(topic, level){ return 'ggs_' + topic + '_' + level; }
 function ggLoad(topic, level){ try{ var raw = localStorage.getItem(ggKey(topic, level)); if(raw){ var o = JSON.parse(raw); if(o && o.v === 2) return o; } }catch(e){} return null; }
 function ggSave(topic, level, st){ st.t = Date.now(); try{ localStorage.setItem(ggKey(topic, level), JSON.stringify(st)); }catch(e){} }
-var DATA_V = '70d7bdcbb4';
+var DATA_V = 'f9e1f151b3';
 function getJson(u){ return fetch(u + '?v=' + DATA_V).then(function(r){ if(!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }); }
 var INDEX_P = null, TOPIC_P = {};
 function loadIndex(){ if(!INDEX_P) INDEX_P = getJson('data/grammar/index.json').then(function(ix){ ix.topics.forEach(function(t){ if(t.parent) GG_PAR[t.id] = t.parent; }); return ix; }).catch(function(e){ INDEX_P = null; throw e; }); return INDEX_P; }
@@ -433,7 +433,7 @@ function ggGuard(inp, accept){
       var robot = fast >= 3;
       if(!robot && iv.length >= 6){ var m6 = iv.slice(-6).reduce(function(a, b){ return a + b; }, 0) / 6; if(m6 < 45) robot = true; }
       if(!robot && iv.length >= 8){ var mean = iv.reduce(function(a, b){ return a + b; }, 0) / iv.length, sd = Math.sqrt(iv.reduce(function(a, b){ return a + (b - mean) * (b - mean); }, 0) / iv.length); if(sd < 5 && mean < 250) robot = true; }
-      if(robot){ e.stopImmediatePropagation(); wipe('That was typed too fast to be a person. Type it yourself.'); return; }
+      if(robot){ e.stopImmediatePropagation(); wipe('That was typed too fast to be a person. Type it yourself.'); ggLockNow('typed too fast'); return; }
     }
     g.sh = inp.value; g.key = 0;
   }, true);
@@ -489,7 +489,7 @@ function ffSplit(full, w, h, wrap){
   document.addEventListener('keyup', function(e){ if(e.key === 'PrintScreen'){ lock = Date.now() + 2500; chk(); setTimeout(chk, 2600); } }, true);
   setInterval(chk, 300); chk();
 })();
-// Automation lock: browser agents, scripted browsers and "mouse-less" clicking lock the page (2 h, synced) and leave a flag Mr Eric can read.
+// Automation lock: browser agents, scripted browsers and "mouse-less" clicking lock the page (1 h, synced) and leave a flag Mr Eric can read.
 var GG_LOCKED = false;
 function ggShowLock(){
   GG_LOCKED = true;
@@ -502,7 +502,7 @@ function ggShowLock(){
 function ggLockNow(why){
   if(GG_LOCKED) return;
   try{
-    localStorage.setItem('ggLock', String(Date.now() + 2 * 3600 * 1000));
+    localStorage.setItem('ggLock', String(Date.now() + 3600 * 1000));
     var L = JSON.parse(localStorage.getItem('ggFlag') || '[]'); L.push({ d: Date.now(), w: why, p: String(location.hash).slice(1, 50) });
     localStorage.setItem('ggFlag', JSON.stringify(L.slice(-30)));
   }catch(e){}
@@ -535,15 +535,40 @@ function ggLockNow(why){
   }
   function scan(){ if(GG_LOCKED) return; var w = signals(); if(w) ggLockNow(w); }
   setInterval(scan, 1200); setTimeout(scan, 300);
-  // a real mouse click on an answer box or button is preceded by a path of mouse moves; a scripted click appears from nowhere
-  var mv = [];
-  document.addEventListener('mousemove', function(e){ if(!e.isTrusted) return; mv.push([e.timeStamp, e.clientX, e.clientY]); if(mv.length > 14) mv.shift(); }, true);
+  // Mouse clicks: a person moves the pointer to get somewhere. A scripted click jumps to a new spot with no trail.
+  // No time limit (pausing to think is normal); touch screens and smart boards are exempt.
+  var touch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+  var moves = 0, last = null;
+  document.addEventListener('mousemove', function(e){ if(e.isTrusted) moves++; }, true);
   document.addEventListener('pointerdown', function(e){
-    if(GG_LOCKED || e.pointerType !== 'mouse' || !e.isTrusted) return;
-    var t = e.target; if(!t || !t.closest || !t.closest('input,.gg-ichk,#ggCheck,.tt-opt,.tt-chk')) return;
-    var r = mv.filter(function(m){ return e.timeStamp - m[0] < 1800; }), d = 0;
-    for(var i = 1; i < r.length; i++) d += Math.abs(r[i][1] - r[i - 1][1]) + Math.abs(r[i][2] - r[i - 1][2]);
-    if(r.length < 4 || d < 30) ggLockNow('click without mouse path');
+    if(GG_LOCKED || !e.isTrusted) return;
+    var far = !last || Math.abs(e.clientX - last[0]) + Math.abs(e.clientY - last[1]) > 40, n = moves;
+    moves = 0; last = [e.clientX, e.clientY];
+    if(touch || e.pointerType !== 'mouse' || !far || n >= 3) return;
+    var t = e.target; if(t && t.closest && t.closest('.gg-inp,.gg-ichk,#ggCheck,.tt-opt,.tt-chk')) ggLockNow('click without mouse path');
+  }, true);
+  function box(e){ var t = e.target; return t && t.classList && t.classList.contains('gg-inp') ? t : null; }
+  // a script writing into a box
+  document.addEventListener('input', function(e){ if(box(e) && !e.isTrusted) ggLockNow('script filled a box'); }, true);
+  // automated typing releases each key almost instantly; fingers do not
+  var down = {}, holds = [], lastKey = -1e9;
+  document.addEventListener('keydown', function(e){ if(!e.isTrusted) return; lastKey = e.timeStamp; if(box(e) && !e.repeat) down[e.code || e.key] = e.timeStamp; }, true);
+  document.addEventListener('keyup', function(e){
+    var k = e.code || e.key; if(touch || !e.isTrusted || !box(e) || down[k] == null) return;
+    holds.push(e.timeStamp - down[k]); delete down[k]; if(holds.length > 6) holds.shift();
+    if(holds.length === 6 && holds.every(function(h){ return h < 8; })) ggLockNow('keys released instantly');
+  }, true);
+  // text that arrives with no key press at all (computers only)
+  document.addEventListener('beforeinput', function(e){
+    if(!touch && box(e) && e.inputType === 'insertText' && e.timeStamp - lastKey > 400) e.preventDefault();
+  }, true);
+  // nobody starts six different answers within six seconds
+  var starts = [];
+  document.addEventListener('input', function(e){
+    var t = box(e); if(!t || !e.isTrusted) return;
+    var now = e.timeStamp; starts = starts.filter(function(x){ return now - x[1] < 6000; });
+    if(starts.some(function(x){ return x[0] === t; })) return;
+    starts.push([t, now]); if(starts.length >= 6) ggLockNow('answers entered too quickly');
   }, true);
 })();
 function ggItemHtml(it, n, ansRow, blRow, okVal){
